@@ -4,7 +4,16 @@ vervet monkey
 porcupine
 warthog
 hippopotamus
+caracal
+civet
+honeyBadger
+reptiles
+rodents
+wildcat
+genet
+rhinoceros
+zorilla
 resting
 standing
-woodland
 grassland
+woodland

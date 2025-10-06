@@ -12,6 +12,7 @@ https://github.com/gaopengcuhk/CLIP-Adapter
 Clip model from https://github.com/openai/CLIP
 """
 
+import argparse
 from typing import List, Optional, Tuple, Union
 
 import clip
@@ -21,15 +22,44 @@ import torch
 import torch.nn as nn
 from clip.model import CLIP
 from torch.nn.modules.module import T
-
+from .open_clip import create_model_and_transforms
+import logging
 
 def get_model(
-    model_name: str = "ViT-B/16", device: Union[str, torch.device] = "cuda" if torch.cuda.is_available() else "cpu"
+    model_name: str = "ViT-B/16", device: Union[str, torch.device] = "cuda" if torch.cuda.is_available() else "cpu", params: argparse.Namespace = None, is_eval: bool = False
 ):
     """Load CLIP model from library"""
-    model, preprocess = clip.load(model_name, device=device)
-
-    return model, preprocess
+    if is_eval:
+        model, preprocess = clip.load(model_name, device=device)
+        return model, preprocess, preprocess
+    if model_name == "ViT-B/16":
+        # model_name = "hf-hub:openai/clip-vit-base-patch16"
+        pretrained_weight = "/research/nfs_chao_209/hongjie/pretrained_weights/clip-vit-base-patch16/pytorch_model.bin"
+        model, preprocess_train, preprocess_val = create_model_and_transforms(
+                model_name,
+                pretrained=None,
+                precision='amp',
+                device=device,
+                jit=False,
+                force_quick_gelu=False,
+                force_custom_text=False,
+                force_patch_dropout=None,
+                force_image_size=None,
+                pretrained_image=False,
+                image_mean=None,
+                image_std=None,
+                aug_cfg={},
+                output_dict=True,
+                params=params
+        )
+        oa_model, _ = clip.load(model_name, device="cpu")
+        state = oa_model.state_dict()
+        incompatible = model.load_state_dict(state, strict=False)
+        logging.info(incompatible)  # typically your PEFT keys
+    else:
+        raise NotImplementedError(f"Model {model_name} not implemented.")
+    model = model.to(device)
+    return model, preprocess_train, preprocess_val
 
 
 def convert_model_to_fp32(model: nn.Module):
@@ -83,9 +113,12 @@ class MLPAdapter(torch.nn.Module):
 
     def requires_grad_(self: T, requires_grad: bool = True) -> T:
         """requires_grad does NOT override the self.learn_alpha attribute"""
-
-        self.adapter.requires_grad = requires_grad
+        # Properly propagate requires_grad to all adapter parameters
+        for p in self.adapter.parameters():
+            p.requires_grad = requires_grad
+        # Respect learn_alpha flag for the residual weight
         self.alpha.requires_grad = self.learn_alpha
+        return self
 
 
 class CLIPAdapter(torch.nn.Module):

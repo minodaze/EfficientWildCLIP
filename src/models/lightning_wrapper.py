@@ -13,6 +13,9 @@ There is a wrapper to train the vision only architecture, the CLIP-Adapter archi
 
 from itertools import chain
 from typing import Dict, Union
+import argparse
+import logging
+import wandb
 
 import pytorch_lightning as pl
 import torch
@@ -23,6 +26,7 @@ from models.clip_adapter import CLIPAdapter, convert_model_to_fp32
 from models.clip_loss import AdaptLoss, ClipLoss, VRLwR
 from models.scheduler import CosineLR
 
+TEXT_PREFIXES = ("token_embedding", "positional_embedding", "transformer", "ln_final", "text_projection")
 
 class VisionLightningWrapper(pl.LightningModule):
     """Pytorch Lightning Wrapper to train vision only model
@@ -43,6 +47,7 @@ class VisionLightningWrapper(pl.LightningModule):
         model: torch.nn.Module,
         num_classes,
         lock_vision: bool = True,
+        params: argparse.Namespace = None,
     ) -> None:
         """
         Args:
@@ -54,7 +59,7 @@ class VisionLightningWrapper(pl.LightningModule):
         self.model = model
         self.num_classes = num_classes
         self.lock_vision = lock_vision
-
+        self.params = params
         self.validation_step_outputs = []
         self.test_step_outputs = []
 
@@ -217,6 +222,8 @@ class CLIPLightningWrapper(pl.LightningModule):
         self,
         model: CLIPAdapter,
         lock_vision: bool = True,
+        lock_lora: bool = False,
+        params: argparse.Namespace = None,
     ) -> None:
         """
         Args:
@@ -226,8 +233,10 @@ class CLIPLightningWrapper(pl.LightningModule):
         super().__init__()
         self.model = model
         self.lock_vision = lock_vision
+        self.lock_lora = lock_lora
         self.validation_step_outputs = []
         self.test_step_outputs = []
+        self.params = params
 
     def prepare(self, cfg_optim: Dict = None, total_steps: int = None, eval=False, use_adapt_loss: bool = False):
         """
@@ -250,8 +259,10 @@ class CLIPLightningWrapper(pl.LightningModule):
         """
         use_vision_adapter --> if the samples are passed through the MLP head, if so, we train it
         lock_vision --> to freeze the image backbone
+        lock_lora --> to freeze the lora layers
         """
         self.model.clip_model.requires_grad_(False)
+        self.model.adapter.requires_grad_(False)
         self.trainable_parameters = None
 
         if self.model.use_vision_adapter and self.lock_vision:
@@ -271,6 +282,55 @@ class CLIPLightningWrapper(pl.LightningModule):
         if not self.model.use_vision_adapter and not self.lock_vision:
             self.model.clip_model.visual.requires_grad_(True)
             self.trainable_parameters = self.model.clip_model.visual.parameters()
+        
+        self.trainable_parameters = []
+        if self.params.full:
+            self.model.clip_model.requires_grad_(True)
+        elif self.params.lora_bottleneck > 0:
+            for name, param in self.model.clip_model.named_parameters():
+                if "lora" in name:
+                    param.requires_grad = True
+                    self.trainable_parameters.append(param)
+        elif self.params.repadapter_bottleneck > 0:
+            for name, param in self.model.clip_model.named_parameters():
+                if "repadapter" in name:
+                    param.requires_grad = True
+                    self.trainable_parameters.append(param)
+        else:
+            raise ValueError("No trainable parameters. Please check the config.")
+
+        if self.params.text_encoder != 'peft':
+            for name, param in self.model.clip_model.named_parameters():
+                if name in TEXT_PREFIXES:
+                    param.requires_grad = False
+            if self.params.text_encoder == 'full':
+                for name, param in self.model.clip_model.named_parameters():
+                    if name.startswith(TEXT_PREFIXES):
+                        param.requires_grad = True
+                        self.trainable_parameters.append(param)
+            elif self.params.text_encoder == 'lora':
+                for name, param in self.model.clip_model.named_parameters():
+                    if name.startswith(TEXT_PREFIXES) and "lora" in name:
+                        param.requires_grad = True
+                        self.trainable_parameters.append(param)
+            elif self.params.text_encoder == 'bitfit':
+                for module_name, module in self.model.clip_model.named_modules():
+                    if module_name.startswith(TEXT_PREFIXES) and hasattr(module, "bias") and isinstance(module.bias, torch.nn.Parameter):
+                        module.bias.requires_grad = True
+                        self.trainable_parameters.append(module.bias)
+            elif self.params.text_encoder == 'c_bias':
+                for name, param in self.model.clip_model.named_parameters():
+                    if name.startswith(TEXT_PREFIXES) and "c_proj.bias" in name:
+                        param.requires_grad = True
+                        self.trainable_parameters.append(param)
+            elif self.params.text_encoder == 'none':
+                pass
+            else:
+                raise ValueError(f"Unknown text_encoder option {self.params.text_encoder}")
+
+        for name, param in self.model.named_parameters():
+            if param.requires_grad:
+                logging.info(f"Training params unfreeze: {name} {param.shape}")
 
     def configure_loss_func(self, use_adapt_loss: bool = False):
         """
@@ -328,9 +388,13 @@ class CLIPLightningWrapper(pl.LightningModule):
         images, texts = batch
         logits_per_image, logits_per_text = self(images, texts)
         loss = self.loss_func(logits_per_image, logits_per_text, self.device)
-
+        # for name, param in self.model.named_parameters():
+        #     if param.requires_grad:
+        #         print(f"Training params with gradients: {name} {param.shape}")
         self.log_dict({"train_loss": loss, "lr": self.optimizer.param_groups[0]["lr"]}, on_step=False, on_epoch=True)
-
+        wandb.log({
+            "train_loss": loss
+        })
         return loss
 
     def forward(self, images, texts):
@@ -401,14 +465,14 @@ class CLIPLightningWrapperLwF(CLIPLightningWrapper):
         loss_vr_lwf: vr-lwf loss function
     """
 
-    def __init__(self, model: CLIPAdapter, vr_features: torch.Tensor, lock_vision: bool = True) -> None:
+    def __init__(self, model: CLIPAdapter, vr_features: torch.Tensor, lock_vision: bool = True, lock_lora: bool = False, params: argparse.Namespace = None) -> None:
         """
         Args:
             model: pytorch model
             vr_features: replayed vocabulary passed through text encoder
             lock_vision: if true, fine-tunes only the MLP head
         """
-        super().__init__(model=model, lock_vision=lock_vision)
+        super().__init__(model=model, lock_vision=lock_vision, lock_lora=lock_lora, params=params)
         self.vr_features = vr_features
 
     def configure_loss_func(self, use_adapt_loss: bool = False):

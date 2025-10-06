@@ -66,11 +66,15 @@ class SerengetiDataset(Dataset):
         # Read image as tensor
         image_path = self.filenames[idx]
 
-        with Image.open(image_path) as img:
-            if self.transform_func is not None:
-                img = self.transform_func(img)
-            else:
-                img = torchvision.transforms.ToTensor()(img)
+        try:
+            with Image.open(image_path) as img:
+                if self.transform_func is not None:
+                    img = self.transform_func(img)
+                else:
+                    img = torchvision.transforms.ToTensor()(img)
+        except Exception as e:
+            print(f"Error loading image {image_path}: {e}")
+            img = torch.zeros(3, 224, 224)  # Return a blank image on error
 
         # tokenized caption, weights
         tokenized_caption = self.tokenized_captions[idx]

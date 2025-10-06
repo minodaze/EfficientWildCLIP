@@ -1,0 +1,9 @@
+caracal
+civet
+honeyBadger
+reptiles
+rodents
+wildcat
+genet
+rhinoceros
+zorilla

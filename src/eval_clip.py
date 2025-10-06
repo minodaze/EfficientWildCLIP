@@ -37,6 +37,8 @@ def eval_clip(
     model_file: Union[str, Path] = None,
     return_features: bool = False,
     override_results: bool = True,
+    args: argparse.Namespace = None,
+    is_eval: bool = False,
 ) -> Path:
     if zero_shot_clip and model_file is not None:
         print("Inconsistent input: zero-shot CLIP prediction is true but a model file was given.")
@@ -48,11 +50,28 @@ def eval_clip(
 
     # seed, device
     seed = set_seed()
-    device = set_device()
+    device = set_device(args.device)
 
     # test csv
+    # annotations_test_df = pd.read_csv(test_csv, index_col=0)
+    # test_filenames = cfg["data_path"] / annotations_test_df.crop_path.values ## Crop path ???
+    # test_filenames = [Path(f) if os.path.exists(f) else None for f in test_filenames]
+
+    # test_sample_ids = annotations_test_df.index.values
+    # test_labels = annotations_test_df[cfg_test["label_col"]].values
+    # test csv
     annotations_test_df = pd.read_csv(test_csv, index_col=0)
-    test_filenames = cfg["data_path"] / annotations_test_df.crop_path.values
+
+    # Build absolute paths for crops and filter out rows where the file does not exist
+    # Ensure crop_path is treated as string paths relative to cfg["data_path"]
+    abs_paths = [cfg["data_path"] / Path(p) for p in annotations_test_df["crop_path"].astype(str).tolist()]
+    exists_mask = [p.exists() for p in abs_paths]
+
+    # Filter dataframe to only existing files to keep IDs/labels aligned with filenames
+    annotations_test_df = annotations_test_df.iloc[pd.Series(exists_mask).values]
+    test_filenames = [p for p, ok in zip(abs_paths, exists_mask) if ok]
+
+    # Derive sample ids and labels after filtering
     test_sample_ids = annotations_test_df.index.values
     test_labels = annotations_test_df[cfg_test["label_col"]].values
 
@@ -70,8 +89,8 @@ def eval_clip(
     text_tokens = torch.squeeze(text_tokens)
 
     # Get model from config result folder
-    clip_model, input_transform = get_model(model_name=cfg["clip_model_name"], device=device)
-    serengeti_test_dataset.set_transform_func(input_transform)
+    clip_model, _, val_transform = get_model(model_name=cfg["clip_model_name"], device=device, params=args, is_eval=is_eval)
+    serengeti_test_dataset.set_transform_func(val_transform)
 
     # If we use zero shot CLIP, we skip the vision adapter
     if zero_shot_clip:
@@ -93,7 +112,7 @@ def eval_clip(
 
     if not zero_shot_clip and model_file is not None:
         model_file = Path(model_file)
-        model_dict = torch.load(model_file)
+        model_dict = torch.load(model_file, map_location=device)
         lightning_model.load_state_dict(model_dict["state_dict"])
 
     # Add test prompts and prepare model in eval mode
@@ -101,11 +120,14 @@ def eval_clip(
     lightning_model.prepare(eval=True)
 
     # Get trainer
-    trainer = Trainer(accelerator="gpu", devices=1, max_epochs=-1, logger=False)
-
+    # Extract GPU index from device for Lightning trainer
+    if device.type == 'cuda':
+        gpu_index = device.index if device.index is not None else 0
+        trainer = Trainer(accelerator="gpu", devices=[gpu_index], max_epochs=-1, logger=False)
+    else:
+        trainer = Trainer(accelerator="cpu", max_epochs=-1, logger=False)
     # Predict
     outputs = trainer.predict(model=lightning_model, dataloaders=test_dataloader, return_predictions=True)
-
     # output file
     if not zero_shot_clip and model_file is not None:
         output_filename = (
@@ -124,8 +146,9 @@ def eval_clip(
     if output_filename.exists() and not override_results:
         base, ext = output_filename.name.split(".")
         output_filename = output_filename.parent / (base + f"_new.{ext}")
-
+    print(f"Saving results to {output_filename}")
     # process outputs
+    
     if adapted_clip_model.return_features_only:
         image_features_df, text_features_df = process_features(
             outputs, prompt_set=prompt_set, sample_ids=test_sample_ids, save_filename=output_filename
@@ -163,6 +186,99 @@ if __name__ == "__main__":
         help="If true, returns image and text features, if false, return cosine similarities",
     )
 
+    parser.add_argument("--device", type=str, default="cuda:0", help="Computation device. (default: %(default)s)")
+
+    ########################PETL#########################
+    parser.add_argument('--ft_attn_module', default=None, choices=['adapter', 'convpass', 'repadapter'],
+                        help='Module used to fine-tune attention module. (default: %(default)s)')
+    parser.add_argument('--ft_attn_mode', default='parallel',
+                        choices=['parallel', 'sequential_after', 'sequential_before'],
+                        help='fine-tune mode for attention module. (default: %(default)s)')
+    parser.add_argument('--ft_attn_ln', default='before',
+                        choices=['before', 'after'],
+                        help='fine-tune mode for attention module before layer norm or after. (default: %(default)s)')
+
+    parser.add_argument('--ft_mlp_module', default=None, choices=['adapter', 'convpass', 'repadapter'],
+                        help='Module used to fine-tune mlp module. (default: %(default)s)')
+    parser.add_argument('--ft_mlp_mode', default='parallel',
+                        choices=['parallel', 'sequential_after', 'sequential_before'],
+                        help='fine-tune mode for mlp module. (default: %(default)s)')
+    parser.add_argument('--ft_mlp_ln', default='before',
+                        choices=['before', 'after'],
+                        help='fine-tune mode for attention module before layer norm or after. (default: %(default)s)')
+
+    ########################AdaptFormer/Adapter#########################
+    parser.add_argument('--adapter_bottleneck', type=int, default=64,
+                        help='adaptformer bottleneck middle dimension. (default: %(default)s)')
+    parser.add_argument('--adapter_init', type=str, default='lora_kaiming',
+                        choices=['lora_kaiming', 'xavier', 'zero', 'lora_xavier'],
+                        help='how adapter is initialized')
+    parser.add_argument('--adapter_scaler', default=0.1,
+                        help='adaptformer scaler. (default: %(default)s)')
+
+    ########################ConvPass#########################
+    parser.add_argument('--convpass_xavier_init', action='store_true',
+                        help='whether apply xavier_init to the convolution layer in ConvPass')
+    parser.add_argument('--convpass_bottleneck', type=int, default=8,
+                        help='convpass bottleneck middle dimension. (default: %(default)s)')
+    parser.add_argument('--convpass_init', type=str, default='lora_xavier',
+                        choices=['lora_kaiming', 'xavier', 'zero', 'lora_xavier'],
+                        help='how convpass is initialized')
+    parser.add_argument('--convpass_scaler', default=10, type=float,
+                        help='ConvPass scaler. (default: %(default)s)')
+
+    ########################VPT#########################
+    parser.add_argument('--vpt_mode', type=str, default=None, choices=['deep', 'shallow'],
+                        help='VPT mode, deep or shallow')
+    parser.add_argument('--vpt_num', default=10, type=int,
+                        help='Number of prompts (default: %(default)s)')
+    parser.add_argument('--vpt_layer', default=None, type=int,
+                        help='Number of layers to add prompt, start from the last layer (default: %(default)s)')
+    parser.add_argument('--vpt_dropout', default=0.1, type=float,
+                        help='VPT dropout rate for deep mode. (default: %(default)s)')
+
+    ########################SSF#########################
+    parser.add_argument('--ssf', action='store_true',
+                        help='whether turn on Scale and Shift the deep Features (SSF) tuning')
+
+    ########################lora_kaiming#########################
+    parser.add_argument('--lora_bottleneck', type=int, default=0,
+                        help='lora bottleneck middle dimension. (default: %(default)s)')
+    parser.add_argument('--merge_factor', default=1, type=float,
+                        help='merge factor')
+
+    ########################FacT#########################
+    parser.add_argument('--fact_dim', type=int, default=8,
+                        help='FacT dimension. (default: %(default)s)')
+    parser.add_argument('--fact_type', type=str, default=None, choices=['tk', 'tt'],
+                        help='FacT method')
+    parser.add_argument('--fact_scaler', type=float, default=1.0,
+                        help='FacT scaler. (default: %(default)s)')
+
+    ########################repadapter#########################
+    parser.add_argument('--repadapter_bottleneck', type=int, default=8,
+                        help='repadapter bottleneck middle dimension. (default: %(default)s)')
+    parser.add_argument('--repadapter_init', type=str, default='lora_xavier',
+                        choices=['lora_xavier', 'lora_kaiming', 'xavier', 'zero'],
+                        help='how repadapter is initialized')
+    parser.add_argument('--repadapter_scaler', default=1, type=float,
+                        help='repadapter scaler. (default: %(default)s)')
+    parser.add_argument('--repadapter_group', type=int, default=2,
+                        help='repadapter group')
+
+    ########################BitFit#########################
+    parser.add_argument('--bitfit', action='store_true',
+                        help='whether turn on BitFit')
+    ########################Full FT##########################
+    parser.add_argument('--full', action='store_true',
+                        help='whether turn on full finetune')
+    
+    ########################Text Encoder Tuning##########################
+    parser.add_argument('--text_encoder', type=str,
+                        choices=['full', 'lora', 'adapter', 'convpass', 'repadapter', 'fact', 'bitfit', 'none'],
+                        default='full',
+                        help='which text encoder tuning method to use. (default: %(default)s)')
+
     opt = parser.parse_args()
 
     output = eval_clip(
@@ -172,4 +288,5 @@ if __name__ == "__main__":
         opt.zero_shot_clip,
         opt.model_file,
         opt.return_features,
+        args=opt,
     )

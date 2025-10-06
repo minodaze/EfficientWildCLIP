@@ -1,7 +1,7 @@
 global:
   save_dir: ../results/
   clip_model_name: ViT-B/16
-  data_path: ../dataset/snaphsot_serengeti_cropped_single_animals
+  data_path: ../dataset
   label_col: template_1
   k_shot_col: null
 train:
@@ -10,6 +10,7 @@ train:
   lock_vision: False
   use_vision_adapter: False
   learn_adapter_alpha: False
+  lock_lora: True
   min_num_epochs: -1
   max_num_epochs: 500
   batch_size: 100

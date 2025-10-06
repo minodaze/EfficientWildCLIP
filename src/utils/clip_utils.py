@@ -6,6 +6,7 @@
 # Licensed under GNU Lesser General Public License v3.0
 #
 
+import logging
 from pathlib import Path
 from typing import Dict, List, Tuple, Union
 
@@ -13,17 +14,18 @@ import numpy as np
 import pandas as pd
 import pytorch_lightning as pl
 import torch
-
+import os
 
 # GPU or CPU computation
-def set_device():
-    if torch.cuda.is_available():
-        device = torch.device("cuda:0")
+def set_device(device: str = None):
+    if device is None:
+        if torch.cuda.is_available():
+            device = torch.device("cuda:0")
+        else:
+            device = torch.device("cpu")
     else:
-        device = torch.device("cpu")
-
+        device = torch.device(device)
     return device
-
 
 # Random state
 def set_seed(seed=None):
@@ -96,7 +98,10 @@ def process_logits(
 
     # Save to CSV
     if save_filename is not None:
+        out_dir = Path(save_filename).parent
+        out_dir.mkdir(parents=True, exist_ok=True)
         prediction_df.to_csv(save_filename)
+        logging.info(f"Saved predictions to {save_filename}")
 
     return prediction_df
 

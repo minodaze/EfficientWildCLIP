@@ -1,7 +1,7 @@
 global:
-  save_dir: ../results/
+  save_dir: /home/tian.855/wildclip/results/
   clip_model_name: ViT-B/16
-  data_path: ../dataset/snaphsot_serengeti_cropped_single_animals
+  data_path: /home/tian.855/wildclip/dataset
   label_col: template_1
   k_shot_col: null
 train:

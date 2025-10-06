@@ -1,9 +1,12 @@
 A camera-trap picture of an adult animal.
-A camera-trap picture of an elephant.
+A camera-trap picture of a young animal.
 A camera-trap picture of an animal moving.
+A camera-trap picture of an animal eating.
 A camera-trap picture at daytime.
 A camera-trap picture at nighttime.
-A camera-trap picture of an animal eating.
+A camera-trap picture in the woodland.
+A camera-trap picture in the grassland.
+A camera-trap picture of an elephant.
 A camera-trap picture of a giraffe.
 A camera-trap picture of a zebra.
 A camera-trap picture of a thomson's gazelle.
@@ -33,7 +36,6 @@ A camera-trap picture of a male lion.
 A camera-trap picture of a reedbuck.
 A camera-trap picture of a kori bustard.
 A camera-trap picture of an ostrich.
-A camera-trap picture of a young animal.
 A camera-trap picture of a genet.
 A camera-trap picture of a waterbuck.
 A camera-trap picture of a civet.

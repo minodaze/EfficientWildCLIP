@@ -25,7 +25,6 @@ transforms_dict = {
     "color_jitter": transforms.ColorJitter(brightness=0.1, hue=0.2, saturation=0.2, contrast=0),
 }
 
-
 def parse_config_file(config_file: Path) -> Dict:
     """Parse YML config file
 

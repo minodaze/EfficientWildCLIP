@@ -1,0 +1,29 @@
+Training:
+python fine_tune_clip.py \
+  -F src/config_files/wildclip_vitb16_t1_lora_textBitfit_lwf_100Epoch.yml \
+  -I data/train_dataset_crops_single_animal_template_captions_T1T7_ID.csv \
+  --test_csv data/test_dataset_crops_single_animal_template_captions_T1T8T10.csv \
+  --prompts_file src/captions/serengeti_test_queries_T1T8T10_nattr_1.txt \
+  -V data/val_dataset_crops_single_animal_template_captions_T1T7_ID.csv \
+  --path_replayed_vocabulary src/captions/serengeti_anchors.txt \
+  --path_replayed_vocabulary_features results/lwf/replayed_vocabulary_features.csv \
+  --path_logits_per_vr_old_train results/lwf/replayed_vocabulary_logits_train.csv \
+  --path_logits_per_vr_old_val results/lwf/replayed_vocabulary_logits_val.csv \
+  --device cuda:2 \
+  --init_lr 0.0002 \
+  --epochs 100 \
+  --lora_bottleneck 8 \
+  --text_encoder peft \
+  --k_shot_img 800 \
+  --k_shot_cap 20 \
+  --experiment_name visual_lora_text_lora_noLwF_100Epoch_kimg800_kcap20
+
+Evalute:
+python eval_clip.py \ 
+-F src/config_files/wildclip_vitb16_t1_lora_textBitfit_lwf_lessEpoch.yml \ 
+-I data/test_dataset_crops_single_animal_template_captions_T1T8T10.csv \ 
+-C src/captions/serengeti_test_queries_T1T8T10_nattr_3.txt \
+-M results/wildclip_vitb16_t1_lora_textBitfit_lwf_lessEpoch/run_lora8_text_bitfit_kimg400-kcap20__lwf_20250929-001140_last_ckp_0.pth \
+--device cuda:3 \ 
+--text_encoder bitfit \
+--lora_bottleneck 8
